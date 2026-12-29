@@ -1,6 +1,6 @@
 package org.mvplugins.multiverse.core.utils.compatibility;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 
 import org.bukkit.Location;
 import org.bukkit.entity.Player;

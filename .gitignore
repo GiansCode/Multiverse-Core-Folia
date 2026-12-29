@@ -46,6 +46,7 @@ debug.txt
 
 # Gradle
 .gradle
+/buildSrc/build
 
 # Kotlin generated files
 /.kotlin/

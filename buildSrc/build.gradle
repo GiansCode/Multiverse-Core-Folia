@@ -1,0 +1,21 @@
+/*
+ * Vendored copy of the Multiverse convention plugins (https://github.com/Multiverse/multiverse-gradle-plugins).
+ *
+ * The published 'org.mvplugins.multiverse-plugin' 1.2.2 only runs on Gradle 8 (it pins Shadow 8.3.5 and
+ * Kotlin 2.0.21, and mutates configuration roles that Gradle 9 locks). Building against the Minecraft 26.x
+ * server API needs a Java 25 toolchain, which in turn needs Gradle 9.1+. Until upstream publishes a Gradle 9
+ * compatible release, the same plugin ids are provided from here so that build.gradle stays in sync with upstream.
+ */
+plugins {
+    id 'groovy-gradle-plugin'
+}
+
+repositories {
+    gradlePluginPortal()
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.gradleup.shadow:shadow-gradle-plugin:9.6.1'
+    implementation 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0'
+}

@@ -1,0 +1,164 @@
+plugins {
+    id 'java-library'
+    id 'com.gradleup.shadow'
+}
+
+version = System.getenv('GITHUB_VERSION') ?: 'local'
+
+java {
+    // The Minecraft 26.x server API is compiled to Java 25 bytecode, so the JDK used to compile and test must be
+    // at least that new. The plugin itself is still emitted as Java 17 bytecode, see compileJava below.
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+
+    disableAutoTargetJvm()
+}
+
+compileJava {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+compileTestJava {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.withType(Javadoc).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+processResources {
+    def props = [version: "${project.version}"]
+    inputs.properties props
+    filteringCharset = 'UTF-8'
+    filesMatching('plugin.yml') {
+        expand props
+    }
+
+    // This task should never be skipped. The tests depend on this having been run but we want the new version number
+    // that is created after tests are run and before we run again to publish.
+    outputs.upToDateWhen { false }
+}
+
+java {
+    withSourcesJar()
+    withJavadocJar()
+}
+
+javadoc {
+    source = sourceSets.main.allJava
+    classpath = configurations.compileClasspath
+}
+
+configurations {
+    // Configuration for the server API
+    serverApi {
+        canBeConsumed = false
+        canBeResolved = false
+    }
+
+    // Configuration for external plugins
+    externalPlugin {
+        canBeConsumed = false
+        canBeResolved = false
+    }
+
+    // Configuration for dependencies that will be included in fat jar
+    shadowed {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+
+    compileOnly.extendsFrom serverApi
+    runtimeClasspath.extendsFrom serverApi
+    testImplementation.extendsFrom serverApi
+
+    implementation.extendsFrom externalPlugin
+
+    compileClasspath.extendsFrom shadowed
+    testCompileClasspath.extendsFrom shadowed
+    testRuntimeClasspath.extendsFrom shadowed
+
+    [apiElements, runtimeElements].each {
+        it.outgoing.artifacts.removeIf { it.buildDependencies.getDependencies(null).contains(jar) }
+        it.outgoing.artifact(shadowJar)
+    }
+}
+
+shadowJar {
+    configurations = [project.configurations.shadowed]
+
+    archiveClassifier.set('')
+}
+
+build.dependsOn shadowJar
+jar.enabled = false
+
+test {
+    useJUnitPlatform()
+
+    testLogging {
+        exceptionFormat = 'full'
+    }
+}
+
+dependencies {
+    // Gradle 9 no longer adds the JUnit Platform launcher implicitly.
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+repositories {
+    maven {
+        url = uri('https://hub.spigotmc.org/nexus/content/repositories/snapshots/')
+    }
+
+    maven {
+        url = uri('https://hub.spigotmc.org/nexus/content/groups/public/')
+    }
+
+    maven {
+        url = uri('https://repo.papermc.io/repository/maven-public/')
+    }
+}
+
+interface ApiDependenciesExtension {
+    Property<String> getServerApiVersion()
+    Property<String> getMockBukkitServerApiVersion()
+    Property<String> getMockBukkitVersion()
+
+    /**
+     * Server API version to run the tests against. Only needed when it has to differ from
+     * {@link #getServerApiVersion()}: MockBukkit refuses to start unless the paper-api on the classpath is exactly
+     * the one it was built for, so this must follow the chosen MockBukkit release rather than the plugin.
+     */
+    Property<String> getTestServerApiVersion()
+}
+
+def apiDependenciesExtension = project.extensions.create('apiDependencies', ApiDependenciesExtension)
+
+apiDependenciesExtension.mockBukkitVersion.convention('4.30.0')
+
+[configurations.testCompileClasspath, configurations.testRuntimeClasspath].each { testClasspath ->
+    testClasspath.resolutionStrategy.eachDependency { details ->
+        if (apiDependenciesExtension.testServerApiVersion.present
+                && details.requested.group == 'io.papermc.paper'
+                && details.requested.name == 'paper-api') {
+            details.useVersion(apiDependenciesExtension.testServerApiVersion.get())
+            details.because('MockBukkit only runs against the paper-api version it was built for')
+        }
+    }
+}
+
+afterEvaluate {
+    dependencies {
+        serverApi "io.papermc.paper:paper-api:${apiDependenciesExtension.serverApiVersion.get()}"
+
+        testImplementation "org.mockbukkit.mockbukkit:mockbukkit-v${apiDependenciesExtension.mockBukkitServerApiVersion.get()}:${apiDependenciesExtension.mockBukkitVersion.get()}"
+    }
+}

@@ -1,7 +1,8 @@
 import org.apache.tools.ant.filters.ReplaceTokens
 
 plugins {
-    id 'org.mvplugins.multiverse-plugin' version '1.2.2'
+    // Provided by buildSrc, see buildSrc/build.gradle for why this is not the published plugin.
+    id 'org.mvplugins.multiverse-plugin'
 }
 
 group = 'org.mvplugins.multiverse.core'
@@ -25,9 +26,13 @@ repositories {
 }
 
 configure(apiDependencies) {
-    serverApiVersion = '1.21.11-R0.1-SNAPSHOT'
-    mockBukkitServerApiVersion = '1.21'
-    mockBukkitVersion = '4.110.0'
+    serverApiVersion = '26.4.1.build.94-beta'
+    // MockBukkit has not published a 26.4 line yet. 26.3 is the newest available, and it only runs against the
+    // exact paper-api it was built for, so the tests use that one. Drop testServerApiVersion once MockBukkit
+    // catches up with serverApiVersion.
+    mockBukkitServerApiVersion = '26.3'
+    mockBukkitVersion = '4.134.1'
+    testServerApiVersion = '26.3.build.272-stable'
 }
 
 dependencies {
