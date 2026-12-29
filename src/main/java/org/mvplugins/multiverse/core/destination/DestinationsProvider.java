@@ -1,8 +1,8 @@
 package org.mvplugins.multiverse.core.destination;
 
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import co.aikar.locales.MessageKey;
 import co.aikar.locales.MessageKeyProvider;
@@ -33,7 +33,7 @@ public final class DestinationsProvider {
     @Inject
     DestinationsProvider(@NotNull CorePermissions corePermissions) {
         this.corePermissions = corePermissions;
-        this.destinationMap = new HashMap<>();
+        this.destinationMap = new ConcurrentHashMap<>();
     }
 
     /**
@@ -102,7 +102,7 @@ public final class DestinationsProvider {
      * @return The destination, or null if not found.
      */
     public @Nullable Destination<?, ?, ?> getDestinationById(@Nullable String identifier) {
-        return this.destinationMap.get(identifier);
+        return identifier == null ? null : this.destinationMap.get(identifier);
     }
 
     /**

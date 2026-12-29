@@ -7,7 +7,9 @@
 
 package org.mvplugins.multiverse.core.listeners;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.dumptruckman.minecraft.util.Logging;
 import io.vavr.control.Option;
@@ -25,10 +27,9 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
-import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.RegisteredListener;
 import org.jvnet.hk2.annotations.Service;
 
-import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.command.MVCommandManager;
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.destination.DestinationInstance;
@@ -37,21 +38,21 @@ import org.mvplugins.multiverse.core.dynamiclistener.annotations.DefaultEventPri
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventPriorityKey;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.IgnoreIfCancelled;
-import org.mvplugins.multiverse.core.economy.MVEconomist;
-import org.mvplugins.multiverse.core.event.MVRespawnEvent;
 import org.mvplugins.multiverse.core.locale.PluginLocales;
 import org.mvplugins.multiverse.core.permissions.CorePermissionsChecker;
 import org.mvplugins.multiverse.core.teleportation.AsyncSafetyTeleporter;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
-import org.mvplugins.multiverse.core.teleportation.SpawnRadiusLocator;
+import org.mvplugins.multiverse.core.teleportation.RespawnLocator;
+import org.mvplugins.multiverse.core.teleportation.TeleportEntryHandler;
+import org.mvplugins.multiverse.core.teleportation.TeleportEntryHandler.EntryDecision;
+import org.mvplugins.multiverse.core.teleportation.TeleportEntryHandler.EntryFee;
 import org.mvplugins.multiverse.core.teleportation.TeleportQueue;
 import org.mvplugins.multiverse.core.utils.result.ResultChain;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
 import org.mvplugins.multiverse.core.world.WorldManager;
-import org.mvplugins.multiverse.core.world.entrycheck.EntryFeeResult;
 import org.mvplugins.multiverse.core.world.entrycheck.WorldEntryCheckerProvider;
-import org.mvplugins.multiverse.core.world.helpers.DimensionFinder;
 import org.mvplugins.multiverse.core.world.helpers.EnforcementHandler;
 
 /**
@@ -59,54 +60,52 @@ import org.mvplugins.multiverse.core.world.helpers.EnforcementHandler;
  */
 @Service
 final class MVPlayerListener implements CoreListener {
-    private final Plugin plugin;
     private final CoreConfig config;
     private final Provider<WorldManager> worldManagerProvider;
     private final BlockSafety blockSafety;
     private final Server server;
     private final TeleportQueue teleportQueue;
-    private final MVEconomist economist;
     private final WorldEntryCheckerProvider worldEntryCheckerProvider;
     private final Provider<MVCommandManager> commandManagerProvider;
     private final DestinationsProvider destinationsProvider;
     private final EnforcementHandler enforcementHandler;
-    private final DimensionFinder dimensionFinder;
     private final CorePermissionsChecker corePermissionsChecker;
     private final AsyncSafetyTeleporter asyncSafetyTeleporter;
-    private final SpawnRadiusLocator spawnRadiusLocator;
+    private final RespawnLocator respawnLocator;
+    private final TeleportEntryHandler entryHandler;
+    private final CoreScheduler scheduler;
+    private final Map<PlayerTeleportEvent, EntryFee> pendingEntryFees = new ConcurrentHashMap<>();
 
     @Inject
     MVPlayerListener(
-            MultiverseCore plugin,
             CoreConfig config,
             Provider<WorldManager> worldManagerProvider,
             BlockSafety blockSafety,
             Server server,
             TeleportQueue teleportQueue,
-            MVEconomist economist,
             WorldEntryCheckerProvider worldEntryCheckerProvider,
             Provider<MVCommandManager> commandManagerProvider,
             DestinationsProvider destinationsProvider,
             EnforcementHandler enforcementHandler,
-            DimensionFinder dimensionFinder,
             CorePermissionsChecker corePermissionsChecker,
             AsyncSafetyTeleporter asyncSafetyTeleporter,
-            SpawnRadiusLocator spawnRadiusLocator) {
-        this.plugin = plugin;
+            RespawnLocator respawnLocator,
+            TeleportEntryHandler entryHandler,
+            CoreScheduler scheduler) {
         this.config = config;
         this.worldManagerProvider = worldManagerProvider;
         this.blockSafety = blockSafety;
         this.server = server;
         this.teleportQueue = teleportQueue;
-        this.economist = economist;
         this.worldEntryCheckerProvider = worldEntryCheckerProvider;
         this.commandManagerProvider = commandManagerProvider;
         this.destinationsProvider = destinationsProvider;
         this.enforcementHandler = enforcementHandler;
-        this.dimensionFinder = dimensionFinder;
         this.corePermissionsChecker = corePermissionsChecker;
         this.asyncSafetyTeleporter = asyncSafetyTeleporter;
-        this.spawnRadiusLocator = spawnRadiusLocator;
+        this.respawnLocator = respawnLocator;
+        this.entryHandler = entryHandler;
+        this.scheduler = scheduler;
     }
 
     private WorldManager getWorldManager() {
@@ -131,72 +130,9 @@ final class MVPlayerListener implements CoreListener {
     @DefaultEventPriority(EventPriority.LOW)
     void playerRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
-        LoadedMultiverseWorld mvWorld = getWorldManager().getLoadedWorld(player.getWorld()).getOrNull();
-        if (mvWorld == null) {
-            Logging.finer("Player '%s' died in a world that is not managed by Multiverse.", player.getName());
-            return;
-        }
-
-        if (mvWorld.getBedRespawn() && event.isBedSpawn()) {
-            Logging.fine("Spawning %s at their bed.", player.getName());
-            return;
-        }
-        if (mvWorld.getAnchorRespawn() && event.isAnchorSpawn()) {
-            Logging.fine("Spawning %s at their anchor.", player.getName());
-            return;
-        }
-
-        getRespawnWorld(mvWorld)
-                .onEmpty(() -> Logging.fine("No respawn-world determined for world '%s'.", mvWorld.getName()))
-                .flatMap(respawnWorld -> {
-                    Logging.finer("Using respawn-world '%s' for world '%s'.", respawnWorld.getName(), mvWorld.getName());
-                    return getMostAccurateRespawnLocation(respawnWorld, event.getRespawnLocation())
-                            .onEmpty(() -> Logging.finer("No accurate respawn-location determined for world '%s'.",
-                                    mvWorld.getName()));
-                })
-                .peek(newRespawnLocation -> {
-                    MVRespawnEvent respawnEvent = new MVRespawnEvent(newRespawnLocation, event.getPlayer());
-                    this.server.getPluginManager().callEvent(respawnEvent);
-                    if (respawnEvent.isCancelled()) {
-                        Logging.fine("Player '%s' cancelled their respawn event.", player.getName());
-                        return;
-                    }
-                    Logging.fine("Overriding respawn location for player '%s' to '%s'.", player.getName(), respawnEvent.getRespawnLocation());
-                    event.setRespawnLocation(respawnEvent.getRespawnLocation());
-                });
-    }
-
-    private Option<LoadedMultiverseWorld> getRespawnWorld(LoadedMultiverseWorld mvWorld) {
-        if (!mvWorld.getRespawnWorldName().isEmpty()) {
-            Logging.finer("Using configured respawn-world for world '%s'.", mvWorld.getName());
-            return getWorldManager().getLoadedWorld(mvWorld.getRespawnWorldName())
-                    .onEmpty(() -> {
-                        Logging.warning("World '%s' has respawn-world property of '%s' that does not exist!",
-                                mvWorld.getName(), mvWorld.getRespawnWorldName());
-                    });
-        } else if (!dimensionFinder.isOverworld(mvWorld) && config.getDefaultRespawnInOverworld()) {
-            Logging.finer("Defaulting to overworld for world '%s'.", mvWorld.getName());
-            return dimensionFinder.getOverworldWorld(mvWorld).flatMap(getWorldManager()::getLoadedWorld)
-                    .onEmpty(() -> {
-                        Logging.warning("World '%s' has no overworld to teleport to!",
-                                mvWorld.getName());
-                    });
-        } else if (config.getDefaultRespawnWithinSameWorld()) {
-            Logging.finer("Defaulting to same world for world '%s'.", mvWorld.getName());
-            return Option.of(mvWorld);
-        }
-        return Option.none();
-    }
-
-    private Option<Location> getMostAccurateRespawnLocation(LoadedMultiverseWorld mvWorld, Location defaultRespawnLocation) {
-        if (!config.getEnforceRespawnAtWorldSpawn() && Objects.equals(defaultRespawnLocation.getWorld(), mvWorld.getBukkitWorld().getOrNull())) {
-            Logging.fine("Respawn location is within same world as respawn-world, not overriding.");
-            return Option.none();
-        }
-        if (config.getApplyRespawnRadius()) {
-            return Option.of(spawnRadiusLocator.getLocationWithinSpawnRadius(mvWorld));
-        }
-        return Option.of(mvWorld.getSpawnLocation());
+        respawnLocator.findRespawnLocation(
+                        player, player.getWorld(), event.isBedSpawn(), event.isAnchorSpawn(), event.getRespawnLocation())
+                .peek(event::setRespawnLocation);
     }
 
     @EventMethod
@@ -251,6 +187,15 @@ final class MVPlayerListener implements CoreListener {
     }
 
     private void teleportToDestinationOnJoin(Player player, DestinationInstance<?, ?> destination) {
+        if (scheduler.isRegionized()) {
+            // A regionized server is not done placing the player in the world while they are joining.
+            scheduler.runForEntityLater(player, () -> doTeleportToDestinationOnJoin(player, destination), null, 1L);
+            return;
+        }
+        doTeleportToDestinationOnJoin(player, destination);
+    }
+
+    private void doTeleportToDestinationOnJoin(Player player, DestinationInstance<?, ?> destination) {
         asyncSafetyTeleporter.to(destination).passengerMode(config.getPassengerMode()).teleportSingle(player)
                 .onSuccess(result -> Logging.fine("Player %s has been teleported on join",
                         player.getName()))
@@ -321,39 +266,71 @@ final class MVPlayerListener implements CoreListener {
         Logging.finer("Teleporter %s is teleporting %s from %s to %s", teleporter.getName(), teleportee.getName(),
                 fromLocation, toLocation);
 
-        MultiverseWorld fromWorld = getWorldManager().getLoadedWorld(fromLocation.getWorld()).getOrNull();
-        LoadedMultiverseWorld toWorld = getWorldManager().getLoadedWorld(toLocation.getWorld()).getOrNull();
-        if (toWorld == null) {
-            Logging.fine("Player '" + teleportee.getName() + "' is teleporting to world '"
-                    + toLocation.getWorld().getName() + "' which is not managed by Multiverse-Core.  No further "
-                    + "actions will be taken by Multiverse-Core.");
-            return;
-        }
-        if (fromLocation.getWorld().equals(toLocation.getWorld())) {
-            // The player is Teleporting to the same world.
-            Logging.finer("Player '" + teleportee.getName() + "' is teleporting to the same world.");
-            this.stateSuccess(teleportee.getName(), toWorld.getName());
+        if (scheduler.isRegionized() && entryHandler.isEntryApproved(teleportee, toLocation.getWorld())) {
             return;
         }
 
-        CommandSender finalTeleporter = teleporter;
-        ResultChain entryResult = worldEntryCheckerProvider.forSender(finalTeleporter).canEnterWorld(fromWorld, toWorld)
-                .onSuccessReason(EntryFeeResult.Success.class, reason -> {
-                    if (reason == EntryFeeResult.Success.ENOUGH_MONEY) {
-                        economist.payEntryFee((Player) finalTeleporter, toWorld);
-                    }
-                })
-                .onFailure(results -> {
-                    event.setCancelled(true);
-                    getCommandManager().getCommandIssuer(finalTeleporter).sendError(results.getLastResultMessage());
-                });
-
-        Logging.fine("Teleport result: %s", entryResult);
+        EntryDecision decision = entryHandler.checkEntry(
+                teleporter, teleportee, fromLocation.getWorld(), toLocation.getWorld());
+        if (!decision.allowed()) {
+            event.setCancelled(true);
+            return;
+        }
+        EntryFee fee = decision.fee();
+        if (fee == null) {
+            if (scheduler.isRegionized() && !fromLocation.getWorld().equals(toLocation.getWorld())) {
+                entryHandler.approveEntry(teleportee, toLocation.getWorld(), null);
+            }
+            return;
+        }
+        if (isTeleportCheckAtMonitor()) {
+            // No handler may cancel the teleport after this one anymore.
+            settleEntryFee(event, fee);
+            return;
+        }
+        pendingEntryFees.put(event, fee);
     }
 
-    private void stateSuccess(String playerName, String worldName) {
-        Logging.fine("MV-Core is allowing Player '" + playerName
-                + "' to go to '" + worldName + "'.");
+    /**
+     * Collects the entry fee once every other plugin had the chance to cancel or redirect the teleport.
+     * @param event The Event that was fired.
+     */
+    @EventMethod
+    @DefaultEventPriority(EventPriority.MONITOR)
+    void collectEntryFee(PlayerTeleportEvent event) {
+        EntryFee fee = pendingEntryFees.remove(event);
+        if (fee != null) {
+            settleEntryFee(event, fee);
+        }
+    }
+
+    private void settleEntryFee(PlayerTeleportEvent event, EntryFee fee) {
+        Location toLocation = event.getTo();
+        if (event.isCancelled() || toLocation == null || !fee.destination().equals(toLocation.getWorld())) {
+            Logging.finer("Not collecting the entry fee for world '%s' as the teleport was cancelled or redirected.",
+                    fee.destination().getName());
+            return;
+        }
+        if (scheduler.isRegionized()) {
+            // The world change is noticed afterwards, and the fee is collected once the player has arrived.
+            entryHandler.approveEntry(event.getPlayer(), fee.destination(), fee);
+            return;
+        }
+        entryHandler.collect(fee);
+    }
+
+    /**
+     * Whether {@link #playerTeleport} itself runs at MONITOR priority, where it may run after
+     * {@link #collectEntryFee}.
+     */
+    private boolean isTeleportCheckAtMonitor() {
+        int monitorHandlers = 0;
+        for (RegisteredListener listener : PlayerTeleportEvent.getHandlerList().getRegisteredListeners()) {
+            if (listener.getListener() == this && listener.getPriority() == EventPriority.MONITOR) {
+                monitorHandlers++;
+            }
+        }
+        return monitorHandlers > 1;
     }
 
     /**
@@ -434,14 +411,15 @@ final class MVPlayerListener implements CoreListener {
      * @param player The {@link Player}.
      * @param world  The {@link World} the player is supposed to be in.
      */
-    private void handleGameModeAndFlight(final Player player, World world) {
+    void handleGameModeAndFlight(final Player player, World world) {
         if (config.getGamemodeAndFlightEnforceDelay() <= 0) {
             doGameModeAndFlightEnforcement(player, world);
             return;
         }
-        server.getScheduler().runTaskLater(
-                this.plugin,
+        scheduler.runForEntityLater(
+                player,
                 () -> doGameModeAndFlightEnforcement(player, world),
+                null,
                 config.getGamemodeAndFlightEnforceDelay()
         );
     }

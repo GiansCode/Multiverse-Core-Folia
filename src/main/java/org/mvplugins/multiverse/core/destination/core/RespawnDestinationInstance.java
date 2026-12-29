@@ -56,6 +56,17 @@ public final class RespawnDestinationInstance
      * {@inheritDoc}
      */
     @Override
+    public @NotNull Entity getLocationSource(@NotNull Entity teleportee) {
+        if (playerRef != null) {
+            return playerRef.getPlayer().<Entity>map(player -> player).getOrElse(teleportee);
+        }
+        return teleportee;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     public @NotNull Option<Vector> getVelocity(@NotNull Entity teleportee) {
         return Option.none();
     }

@@ -8,6 +8,7 @@ import org.bukkit.command.BlockCommandSender;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -65,9 +66,23 @@ public final class WorldEntryChecker {
      */
     public ResultChain canEnterWorld(
             @Nullable MultiverseWorld fromWorld, @NotNull LoadedMultiverseWorld toWorld) {
+        return canEnterWorld(fromWorld, toWorld, false);
+    }
+
+    /**
+     * Checks if the sender can enter the given world.
+     *
+     * @param fromWorld      The world the sender is coming from.
+     * @param toWorld        The world the sender is going to.
+     * @param alreadyEntered Whether the player is already counted among the players of the world.
+     * @return The result of the check.
+     */
+    @ApiStatus.Internal
+    public ResultChain canEnterWorld(
+            @Nullable MultiverseWorld fromWorld, @NotNull LoadedMultiverseWorld toWorld, boolean alreadyEntered) {
         return ResultChain.builder()
                 .then(() -> canAccessWorld(toWorld))
-                .then(() -> isWithinPlayerLimit(toWorld))
+                .then(() -> isWithinPlayerLimit(toWorld, alreadyEntered ? 1 : 0))
                 .then(() -> isNotBlacklisted(fromWorld, toWorld))
                 .then(() -> canPayEntryFee(toWorld))
                 .build();
@@ -96,6 +111,11 @@ public final class WorldEntryChecker {
      */
     public Result<PlayerLimitResult.Success, PlayerLimitResult.Failure> isWithinPlayerLimit(
             @NotNull LoadedMultiverseWorld world) {
+        return isWithinPlayerLimit(world, 0);
+    }
+
+    private Result<PlayerLimitResult.Success, PlayerLimitResult.Failure> isWithinPlayerLimit(
+            @NotNull LoadedMultiverseWorld world, int alreadyCounted) {
         final int playerLimit = world.getPlayerLimit();
         if (playerLimit <= -1) {
             return Result.success(PlayerLimitResult.Success.NO_PLAYERLIMIT);
@@ -105,7 +125,7 @@ public final class WorldEntryChecker {
         }
         int numberOfPlayersInWorld = world.getBukkitWorld().map(World::getPlayers)
                 .map(Collection::size)
-                .getOrElse(0);
+                .getOrElse(0) - alreadyCounted;
         return playerLimit > numberOfPlayersInWorld
                 ? Result.success(PlayerLimitResult.Success.WITHIN_PLAYERLIMIT)
                 : Result.failure(PlayerLimitResult.Failure.EXCEED_PLAYERLIMIT);

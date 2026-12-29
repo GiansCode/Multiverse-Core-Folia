@@ -7,6 +7,7 @@
 
 package org.mvplugins.multiverse.core.command.queue;
 
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
@@ -14,21 +15,20 @@ import java.util.WeakHashMap;
 import com.dumptruckman.minecraft.util.Logging;
 import io.vavr.control.Option;
 import jakarta.inject.Inject;
-import org.bukkit.Bukkit;
 import org.bukkit.block.data.type.CommandBlock;
+import org.bukkit.block.Block;
 import org.bukkit.command.BlockCommandSender;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
-import org.bukkit.plugin.Plugin;
-import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
 
-import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.utils.result.Attempt;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
+import org.mvplugins.multiverse.core.utils.scheduler.TaskHandle;
 
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.*;
 
@@ -45,15 +45,16 @@ public class CommandQueueManager {
     private static final String COMMAND_BLOCK_NAME = "@commandblock";
     private static final long TICKS_PER_SECOND = 20;
 
-    private final Plugin plugin;
+    private final CoreScheduler scheduler;
     private final CoreConfig config;
     private final Map<String, CommandQueuePayload> queuedCommandMap;
 
     @Inject
-    CommandQueueManager(@NotNull MultiverseCore plugin, @NotNull CoreConfig config) {
-        this.plugin = plugin;
+    CommandQueueManager(@NotNull CoreScheduler scheduler, @NotNull CoreConfig config) {
+        this.scheduler = scheduler;
         this.config = config;
-        this.queuedCommandMap = new WeakHashMap<>();
+        // Commands are queued and confirmed from whichever thread ticks the sender.
+        this.queuedCommandMap = Collections.synchronizedMap(new WeakHashMap<>());
     }
 
     /**
@@ -104,14 +105,11 @@ public class CommandQueueManager {
      * Expire task that removes a {@link CommandQueuePayload} from queue after valid duration defined.
      *
      * @param senderName    The name of the sender.
-     * @return The expire {@link BukkitTask}.
+     * @return The handle of the expire task.
      */
     @NotNull
-    private BukkitTask runExpireLater(@NotNull String senderName, int validDuration) {
-        return Bukkit.getScheduler().runTaskLater(
-                this.plugin,
-                expireRunnable(senderName),
-                validDuration * TICKS_PER_SECOND);
+    private TaskHandle runExpireLater(@NotNull String senderName, int validDuration) {
+        return scheduler.runGlobalLater(expireRunnable(senderName), validDuration * TICKS_PER_SECOND);
     }
 
     /**
@@ -166,7 +164,7 @@ public class CommandQueueManager {
             Logging.finer("No queue command to remove for sender %s.", senderName);
             return;
         }
-        Option.of(payload.expireTask()).peek(BukkitTask::cancel);
+        Option.of(payload.expireTask()).peek(TaskHandle::cancel);
         Logging.finer("Removed queue command for sender %s.", senderName);
     }
 
@@ -187,7 +185,14 @@ public class CommandQueueManager {
      * @return True if sender is a command block, else false.
      */
     private boolean isCommandBlock(@NotNull CommandSender sender) {
-        return sender instanceof BlockCommandSender
-                && ((BlockCommandSender) sender).getBlock().getBlockData() instanceof CommandBlock;
+        if (!(sender instanceof BlockCommandSender blockSender)) {
+            return false;
+        }
+        Block block = blockSender.getBlock();
+        if (!scheduler.isOwnedByCurrentThread(block.getLocation())) {
+            // The block cannot be looked at from this thread. Command blocks are the only blocks sending commands.
+            return true;
+        }
+        return block.getBlockData() instanceof CommandBlock;
     }
 }

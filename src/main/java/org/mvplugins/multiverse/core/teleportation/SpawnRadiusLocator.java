@@ -4,6 +4,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import com.dumptruckman.minecraft.util.Logging;
 import jakarta.inject.Inject;
+import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.GameRule;
 import org.bukkit.HeightMap;
@@ -16,6 +17,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 
 /**
@@ -129,6 +131,9 @@ public final class SpawnRadiusLocator {
     private boolean canCheckCandidate(World world, int spawnX, int spawnZ, int x, int z) {
         int chunkX = x >> 4;
         int chunkZ = z >> 4;
+        if (CoreScheduler.isRegionizedServer() && !Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ, 1)) {
+            return false;
+        }
         return (Math.abs(chunkX - (spawnX >> 4)) <= LOADABLE_CHUNK_RANGE
                 && Math.abs(chunkZ - (spawnZ >> 4)) <= LOADABLE_CHUNK_RANGE)
                 || world.isChunkLoaded(chunkX, chunkZ);

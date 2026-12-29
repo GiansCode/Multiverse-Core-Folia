@@ -13,4 +13,9 @@ import org.mvplugins.multiverse.core.command.MultiverseCommand;
 @Contract
 @CommandAlias("mv")
 public abstract class CoreCommand extends MultiverseCommand {
+
+    @Override
+    public boolean runsOnGlobalThread() {
+        return true;
+    }
 }

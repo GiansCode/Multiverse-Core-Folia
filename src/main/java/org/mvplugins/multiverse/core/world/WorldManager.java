@@ -1,14 +1,17 @@
 package org.mvplugins.multiverse.core.world;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.dumptruckman.minecraft.util.Logging;
@@ -48,11 +51,14 @@ import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
 import org.mvplugins.multiverse.core.permissions.CorePermissions;
 import org.mvplugins.multiverse.core.utils.ServerProperties;
 import org.mvplugins.multiverse.core.utils.compatibility.BukkitCompatibility;
+import org.mvplugins.multiverse.core.utils.compatibility.CanvasCompatibility;
 import org.mvplugins.multiverse.core.utils.compatibility.WorldCompatibility;
 import org.mvplugins.multiverse.core.utils.compatibility.WorldCreatorCompatibility;
+import org.mvplugins.multiverse.core.utils.result.AsyncAttempt;
 import org.mvplugins.multiverse.core.utils.result.Attempt;
 import org.mvplugins.multiverse.core.utils.result.FailureReason;
 import org.mvplugins.multiverse.core.utils.FileUtils;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.utils.text.ChatTextFormatter;
 import org.mvplugins.multiverse.core.world.biomeprovider.BiomeProviderFactory;
 import org.mvplugins.multiverse.core.world.generators.GeneratorProvider;
@@ -96,8 +102,8 @@ public final class WorldManager {
 
     private final MultiverseCore multiverseCore;
     private final WorldStore worldStore;
-    private final List<String> unloadTracker;
-    private final List<String> loadTracker;
+    private final Set<String> unloadTracker;
+    private final Set<String> loadTracker;
     private final WorldsConfigManager worldsConfigManager;
     private final WorldNameChecker worldNameChecker;
     private final BiomeProviderFactory biomeProviderFactory;
@@ -108,6 +114,7 @@ public final class WorldManager {
     private final ServerProperties serverProperties;
     private final CoreConfig config;
     private final Provider<PotentialWorldFinder> potentialWorldFinder;
+    private final CoreScheduler scheduler;
 
     @Inject
     WorldManager(
@@ -122,7 +129,8 @@ public final class WorldManager {
             @NotNull CorePermissions corePermissions,
             @NotNull ServerProperties serverProperties,
             @NotNull CoreConfig config,
-            @NotNull Provider<PotentialWorldFinder> potentialWorldFinder) {
+            @NotNull Provider<PotentialWorldFinder> potentialWorldFinder,
+            @NotNull CoreScheduler scheduler) {
         this.multiverseCore = multiverseCore;
         this.worldStore = worldStore;
         this.worldsConfigManager = worldsConfigManager;
@@ -135,9 +143,10 @@ public final class WorldManager {
         this.serverProperties = serverProperties;
         this.config = config;
         this.potentialWorldFinder = potentialWorldFinder;
+        this.scheduler = scheduler;
 
-        this.unloadTracker = new ArrayList<>();
-        this.loadTracker = new ArrayList<>();
+        this.unloadTracker = ConcurrentHashMap.newKeySet();
+        this.loadTracker = ConcurrentHashMap.newKeySet();
     }
 
     /**
@@ -182,8 +191,9 @@ public final class WorldManager {
 
     private void removeWorldsNotInConfigs(Collection<WorldKeyOrName> removedWorlds) {
         removedWorlds.forEach(keyOrName -> getWorld(keyOrName.usableName())
-                .map(world -> removeWorld(RemoveWorldOptions.world(world)))
-                .getOrElse(() -> worldActionResult(RemoveFailureReason.WORLD_NON_EXISTENT, keyOrName))
+                .map(world -> removeWorldAsync(RemoveWorldOptions.world(world)))
+                .getOrElse(() -> AsyncAttempt.fromAttempt(
+                        worldActionResult(RemoveFailureReason.WORLD_NON_EXISTENT, keyOrName)))
                 .onFailure(failure ->
                         Logging.severe("Failed to unload world %s: %s", keyOrName, failure))
                 .onSuccess(success ->
@@ -253,6 +263,22 @@ public final class WorldManager {
      */
     public Attempt<LoadedMultiverseWorld, CreateFailureReason> createWorld(CreateWorldOptions options) {
         return parseCreateWorldOptionsKeyOrName(options).mapAttempt(this::doCreateWorld);
+    }
+
+    /**
+     * Creates a new world from any thread.
+     * <br/>
+     * Worlds can only be created by the main thread, or by the global region thread on servers with region
+     * threading. This hands the creation over to that thread when needed, where {@link #createWorld} would fail.
+     *
+     * @param options The options for customizing the creation of a new world.
+     * @return The result of the creation, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<LoadedMultiverseWorld, CreateFailureReason> createWorldAsync(CreateWorldOptions options) {
+        return onGlobalThread(() -> afterSpawnSetup(createWorld(options)));
     }
 
     private Attempt<KeyOrNameWithOptions<CreateWorldOptions>, CreateFailureReason> parseCreateWorldOptionsKeyOrName(
@@ -339,6 +365,22 @@ public final class WorldManager {
                 .mapAttempt(pair -> BukkitCompatibility.getWorldByNameOrKey(pair.keyOrName())
                         .map(bukkitWorld -> doImportBukkitWorld(pair, bukkitWorld))
                         .getOrElse(() -> validateImportWorldOptions(pair).mapAttempt(this::doImportWorld)));
+    }
+
+    /**
+     * Imports an existing world folder from any thread.
+     * <br/>
+     * Worlds can only be loaded by the main thread, or by the global region thread on servers with region
+     * threading. This hands the import over to that thread when needed, where {@link #importWorld} would fail.
+     *
+     * @param options The options for customizing the import of an existing world folder.
+     * @return The result of the import, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<LoadedMultiverseWorld, ImportFailureReason> importWorldAsync(ImportWorldOptions options) {
+        return onGlobalThread(() -> afterSpawnSetup(importWorld(options)));
     }
 
     private Attempt<KeyOrNameWithOptions<ImportWorldOptions>, ImportFailureReason> validateImportWorldOptions(
@@ -501,6 +543,23 @@ public final class WorldManager {
         return validateWorldToLoad(options).mapAttempt(this::doLoadWorld);
     }
 
+    /**
+     * Loads an existing world from any thread.
+     * <br/>
+     * Worlds can only be loaded by the main thread, or by the global region thread on servers with region
+     * threading. This hands the load over to that thread when needed, where {@link #loadWorld(LoadWorldOptions)}
+     * would fail.
+     *
+     * @param options The options for customizing the loading of a world.
+     * @return The result of the load, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<LoadedMultiverseWorld, LoadFailureReason> loadWorldAsync(@NotNull LoadWorldOptions options) {
+        return onGlobalThread(() -> afterSpawnSetup(loadWorld(options)));
+    }
+
     private Attempt<LoadWorldOptions, LoadFailureReason> validateWorldToLoad(@NotNull LoadWorldOptions options) {
         MultiverseWorld mvWorld = options.world();
         if (loadTracker.contains(mvWorld.getName())) {
@@ -597,6 +656,56 @@ public final class WorldManager {
      */
     public Attempt<MultiverseWorld, UnloadFailureReason> unloadWorld(@NotNull UnloadWorldOptions options) {
         LoadedMultiverseWorld world = options.world();
+        return validateWorldToUnload(world).mapAttempt(() -> {
+            if (!options.unloadBukkitWorld()) {
+                return removeLoadedMultiverseWorld(world);
+            }
+            if (scheduler.isRegionized()) {
+                return worldActionResult(UnloadFailureReason.BUKKIT_UNLOAD_FAILED, world.getName(),
+                        new MultiverseWorldException("This server can only unload worlds in the background. "
+                                + "Use WorldManager#unloadWorldAsync instead."));
+            }
+            return unloadBukkitWorld(world.getBukkitWorld().getOrNull(), options.saveBukkitWorld()).fold(
+                    exception -> worldActionResult(
+                            UnloadFailureReason.BUKKIT_UNLOAD_FAILED, world.getName(), exception),
+                    success -> removeLoadedMultiverseWorld(world));
+        });
+    }
+
+    /**
+     * Unloads an existing multiverse world from any thread. It will still remain as an unloaded world.
+     * <br/>
+     * Servers with region threading cannot unload a world right away, as its regions have to stop ticking first.
+     * There {@link #unloadWorld} fails, and this is the only way to unload a world. On other servers the world is
+     * unloaded by the main thread, before this method returns if called from there.
+     * <br/>
+     * Note that Folia itself cannot unload worlds at all. Of the servers with region threading only Canvas can.
+     *
+     * @param options The options for customizing the unloading of a world.
+     * @return The result of the unload action, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<MultiverseWorld, UnloadFailureReason> unloadWorldAsync(@NotNull UnloadWorldOptions options) {
+        return onGlobalThread(() -> doUnloadWorldAsync(options));
+    }
+
+    private CompletableFuture<Attempt<MultiverseWorld, UnloadFailureReason>> doUnloadWorldAsync(
+            @NotNull UnloadWorldOptions options) {
+        LoadedMultiverseWorld world = options.world();
+        if (!scheduler.isRegionized() || !options.unloadBukkitWorld() || validateWorldToUnload(world).isFailure()) {
+            return completed(unloadWorld(options));
+        }
+        return unloadBukkitWorldAsync(world.getBukkitWorld().getOrNull(), options.saveBukkitWorld())
+                .thenApply(result -> result.fold(
+                        exception -> worldActionResult(
+                                UnloadFailureReason.BUKKIT_UNLOAD_FAILED, world.getName(), exception),
+                        success -> removeLoadedMultiverseWorld(world)));
+    }
+
+    private Attempt<LoadedMultiverseWorld, UnloadFailureReason> validateWorldToUnload(
+            @NotNull LoadedMultiverseWorld world) {
         if (unloadTracker.contains(world.getName())) {
             // This is to prevent recursive calls by WorldUnloadEvent
             Logging.fine("World already unloading: " + world.getName());
@@ -607,14 +716,7 @@ public final class WorldManager {
             Logging.severe("World is not loaded: " + world.getName());
             return worldActionResult(UnloadFailureReason.WORLD_NON_EXISTENT, world.getName());
         }
-
-        if (!options.unloadBukkitWorld()) {
-            return removeLoadedMultiverseWorld(world);
-        }
-
-        return unloadBukkitWorld(world.getBukkitWorld().getOrNull(), options.saveBukkitWorld()).fold(
-                exception -> worldActionResult(UnloadFailureReason.BUKKIT_UNLOAD_FAILED, world.getName(), exception),
-                success -> removeLoadedMultiverseWorld(world));
+        return worldActionResult(world);
     }
 
     private Attempt<MultiverseWorld, UnloadFailureReason> removeLoadedMultiverseWorld(@NotNull LoadedMultiverseWorld mvWorld) {
@@ -691,6 +793,38 @@ public final class WorldManager {
         );
     }
 
+    /**
+     * Removes an existing multiverse world from any thread. It will be deleted from the worlds config and will no
+     * longer be a multiverse world. World files will not be deleted.
+     * <br/>
+     * Servers with region threading cannot unload a world right away, so there {@link #removeWorld(RemoveWorldOptions)}
+     * fails for loaded worlds and this has to be used instead.
+     *
+     * @param options The options for customizing the removal of a world.
+     * @return The result of the remove, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<String, RemoveFailureReason> removeWorldAsync(@NotNull RemoveWorldOptions options) {
+        return onGlobalThread(() -> doRemoveWorldAsync(options));
+    }
+
+    private CompletableFuture<Attempt<String, RemoveFailureReason>> doRemoveWorldAsync(
+            @NotNull RemoveWorldOptions options) {
+        MultiverseWorld world = options.world();
+        LoadedMultiverseWorld loadedWorld = getLoadedWorld(world).getOrNull();
+        if (loadedWorld == null) {
+            return completed(removeWorldFromConfig(world));
+        }
+        UnloadWorldOptions unloadWorldOptions = UnloadWorldOptions.world(loadedWorld)
+                .saveBukkitWorld(options.saveBukkitWorld())
+                .unloadBukkitWorld(options.unloadBukkitWorld());
+        return doUnloadWorldAsync(unloadWorldOptions).thenApply(unloaded -> unloaded
+                .transform(RemoveFailureReason.UNLOAD_FAILED)
+                .mapAttempt(this::removeWorldFromConfig));
+    }
+
     private Attempt<String, RemoveFailureReason> unloadBeforeRemoveWorld(@NotNull LoadedMultiverseWorld loadedWorld,
                                                                          @NotNull RemoveWorldOptions options) {
         UnloadWorldOptions unloadWorldOptions = UnloadWorldOptions.world(loadedWorld)
@@ -751,25 +885,69 @@ public final class WorldManager {
      * @return The result of the delete action.
      */
     private Attempt<String, DeleteFailureReason> doDeleteWorld(@NotNull LoadedMultiverseWorld world, @NotNull DeleteWorldOptions options) {
-        AtomicReference<File> worldFolder = new AtomicReference<>();
-        return validateWorldToDelete(world)
-                .peek(worldFolder::set)
-                .mapAttempt(() -> {
-                    MVWorldDeleteEvent event = new MVWorldDeleteEvent(world);
-                    pluginManager.callEvent(event);
-                    return event.isCancelled()
-                            ? Attempt.failure(DeleteFailureReason.EVENT_CANCELLED)
-                            : Attempt.success(null);
-                })
-                .mapAttempt(() -> removeWorld(RemoveWorldOptions
+        return prepareWorldToDelete(world)
+                .mapAttempt(worldFolder -> removeWorld(RemoveWorldOptions
                         .world(world)
                         .unloadBukkitWorld(true)
                         .saveBukkitWorld(false)
-                ).transform(DeleteFailureReason.REMOVE_FAILED))
-                .mapAttempt(() -> fileUtils.deleteFolder(worldFolder.get(), options.keepFiles()).fold(
-                        exception -> worldActionResult(DeleteFailureReason.FAILED_TO_DELETE_FOLDER,
-                                world.getName(), exception),
-                        success -> worldActionResult(world.getName())));
+                ).transform(DeleteFailureReason.REMOVE_FAILED)
+                        .mapAttempt(() -> deleteWorldFolder(world, worldFolder, options)));
+    }
+
+    /**
+     * Deletes an existing multiverse world entirely from any thread. World will be loaded if it is not already
+     * loaded. Warning, this is destructive and cannot be undone. The world's files are deleted.
+     * <br/>
+     * Servers with region threading cannot unload a world right away, so there {@link #deleteWorld} fails and this
+     * has to be used instead.
+     *
+     * @param options The options for customizing the deletion of a world.
+     * @return The result of the delete, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<String, DeleteFailureReason> deleteWorldAsync(@NotNull DeleteWorldOptions options) {
+        return onGlobalThread(() -> doDeleteWorldAsync(options));
+    }
+
+    private CompletableFuture<Attempt<String, DeleteFailureReason>> doDeleteWorldAsync(
+            @NotNull DeleteWorldOptions options) {
+        LoadedMultiverseWorld world = getLoadedWorld(options.world())
+                .orElse(() -> loadWorld(LoadWorldOptions.world(options.world())).toTry().toOption())
+                .getOrNull();
+        if (world == null) {
+            return completed(worldActionResult(DeleteFailureReason.LOAD_FAILED, options.world().getName()));
+        }
+        Attempt<File, DeleteFailureReason> prepared = prepareWorldToDelete(world);
+        if (prepared.isFailure()) {
+            return completed(Attempt.failure(prepared.getFailureReason(), prepared.getFailureMessage()));
+        }
+        File worldFolder = prepared.get();
+        RemoveWorldOptions removeWorldOptions = RemoveWorldOptions.world(world)
+                .unloadBukkitWorld(true)
+                .saveBukkitWorld(false);
+        return doRemoveWorldAsync(removeWorldOptions).thenApply(removed -> removed
+                .transform(DeleteFailureReason.REMOVE_FAILED)
+                .mapAttempt(() -> deleteWorldFolder(world, worldFolder, options)));
+    }
+
+    private Attempt<File, DeleteFailureReason> prepareWorldToDelete(@NotNull LoadedMultiverseWorld world) {
+        return validateWorldToDelete(world).mapAttempt(worldFolder -> {
+            MVWorldDeleteEvent event = new MVWorldDeleteEvent(world);
+            pluginManager.callEvent(event);
+            return event.isCancelled()
+                    ? Attempt.failure(DeleteFailureReason.EVENT_CANCELLED)
+                    : Attempt.success(worldFolder);
+        });
+    }
+
+    private Attempt<String, DeleteFailureReason> deleteWorldFolder(
+            @NotNull LoadedMultiverseWorld world, @NotNull File worldFolder, @NotNull DeleteWorldOptions options) {
+        return fileUtils.deleteFolder(worldFolder, options.keepFiles()).fold(
+                exception -> worldActionResult(DeleteFailureReason.FAILED_TO_DELETE_FOLDER,
+                        world.getName(), exception),
+                success -> worldActionResult(world.getName()));
     }
 
     private Attempt<File, DeleteFailureReason> validateWorldToDelete(
@@ -810,6 +988,22 @@ public final class WorldManager {
                     saveWorldsConfig();
                     pluginManager.callEvent(new MVWorldClonedEvent(newWorld, options.fromWorld()));
                 });
+    }
+
+    /**
+     * Clones an existing multiverse world from any thread.
+     * <br/>
+     * Worlds can only be saved and loaded by the main thread, or by the global region thread on servers with
+     * region threading. This hands the clone over to that thread when needed, where {@link #cloneWorld} would fail.
+     *
+     * @param options The options for customizing the cloning of a world.
+     * @return The result of the clone, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<LoadedMultiverseWorld, CloneFailureReason> cloneWorldAsync(@NotNull CloneWorldOptions options) {
+        return onGlobalThread(() -> afterSpawnSetup(cloneWorld(options)));
     }
 
     private Attempt<KeyOrNameWithOptions<CloneWorldOptions>, CloneFailureReason> parseCloneWorldOptionsNewWorld(
@@ -885,35 +1079,78 @@ public final class WorldManager {
      * @return The result of the regeneration.
      */
     public Attempt<LoadedMultiverseWorld, RegenFailureReason> regenWorld(@NotNull RegenWorldOptions options) {
-        LoadedMultiverseWorld world = options.world();
-        DataTransfer<LoadedMultiverseWorld> dataTransfer = regenWorldTransferData(options, world);
-        boolean shouldKeepSpawnLocation = options.keepWorldConfig() && options.seed() == world.getSeed();
-        Location spawnLocation = world.getSpawnLocation();
-        CreateWorldOptions createWorldOptions = CreateWorldOptions.worldKeyOrName(world.worldConfig.getWorldKeyOrName())
-                .biome(world.getBiome())
-                .bonusChest(world.getBukkitWorld().map(WorldCompatibility::hasBonusChest).getOrElse(false))
-                .environment(world.getEnvironment())
-                .generateStructures(world.canGenerateStructures().getOrElse(true))
-                .generator(world.getGenerator())
-                .generatorSettings(world.getGeneratorSettings())
-                .seed(options.seed())
-                .useSpawnAdjust(!shouldKeepSpawnLocation && world.getAdjustSpawn())
-                .worldType(world.getWorldType().getOrElse(WorldType.NORMAL))
-                .doFolderCheck(options.keepFiles().isEmpty());
+        WorldRegeneration regeneration = new WorldRegeneration(options);
+        return regeneration.recreate(deleteWorld(regeneration.deleteWorldOptions()));
+    }
 
-        return deleteWorld(DeleteWorldOptions.world(world).keepFiles(options.keepFiles()))
-                .transform(RegenFailureReason.DELETE_FAILED)
-                .mapAttempt(() -> createWorld(createWorldOptions).transform(RegenFailureReason.CREATE_FAILED))
-                .onSuccess(newWorld -> {
-                    dataTransfer.pasteAllTo(newWorld);
-                    if (shouldKeepSpawnLocation) {
-                        // Special case for spawn location to prevent unsafe location if world was regen using a
-                        // different seed.
-                        newWorld.setSpawnLocation(spawnLocation);
-                    }
-                    saveWorldsConfig();
-                    pluginManager.callEvent(new MVWorldRegeneratedEvent(newWorld));
-                });
+    /**
+     * Regenerates a world from any thread.
+     * <br/>
+     * Servers with region threading cannot unload a world right away, so there {@link #regenWorld} fails and this
+     * has to be used instead.
+     *
+     * @param options The options for customizing the regeneration of a world.
+     * @return The result of the regeneration, once it is done.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<LoadedMultiverseWorld, RegenFailureReason> regenWorldAsync(@NotNull RegenWorldOptions options) {
+        return onGlobalThread(() -> {
+            WorldRegeneration regeneration = new WorldRegeneration(options);
+            return doDeleteWorldAsync(regeneration.deleteWorldOptions())
+                    .thenCompose(deleted -> afterSpawnSetup(regeneration.recreate(deleted)));
+        });
+    }
+
+    /**
+     * What has to be remembered about a world while it is deleted, to create it anew afterwards.
+     */
+    private final class WorldRegeneration {
+        private final RegenWorldOptions options;
+        private final DataTransfer<LoadedMultiverseWorld> dataTransfer;
+        private final boolean shouldKeepSpawnLocation;
+        private final Location spawnLocation;
+        private final CreateWorldOptions createWorldOptions;
+
+        private WorldRegeneration(@NotNull RegenWorldOptions options) {
+            LoadedMultiverseWorld world = options.world();
+            this.options = options;
+            this.dataTransfer = regenWorldTransferData(options, world);
+            this.shouldKeepSpawnLocation = options.keepWorldConfig() && options.seed() == world.getSeed();
+            this.spawnLocation = world.getSpawnLocation();
+            this.createWorldOptions = CreateWorldOptions.worldKeyOrName(world.worldConfig.getWorldKeyOrName())
+                    .biome(world.getBiome())
+                    .bonusChest(world.getBukkitWorld().map(WorldCompatibility::hasBonusChest).getOrElse(false))
+                    .environment(world.getEnvironment())
+                    .generateStructures(world.canGenerateStructures().getOrElse(true))
+                    .generator(world.getGenerator())
+                    .generatorSettings(world.getGeneratorSettings())
+                    .seed(options.seed())
+                    .useSpawnAdjust(!shouldKeepSpawnLocation && world.getAdjustSpawn())
+                    .worldType(world.getWorldType().getOrElse(WorldType.NORMAL))
+                    .doFolderCheck(options.keepFiles().isEmpty());
+        }
+
+        private DeleteWorldOptions deleteWorldOptions() {
+            return DeleteWorldOptions.world(options.world()).keepFiles(options.keepFiles());
+        }
+
+        private Attempt<LoadedMultiverseWorld, RegenFailureReason> recreate(
+                @NotNull Attempt<String, DeleteFailureReason> deleted) {
+            return deleted.transform(RegenFailureReason.DELETE_FAILED)
+                    .mapAttempt(() -> createWorld(createWorldOptions).transform(RegenFailureReason.CREATE_FAILED))
+                    .onSuccess(newWorld -> {
+                        dataTransfer.pasteAllTo(newWorld);
+                        if (shouldKeepSpawnLocation) {
+                            // Special case for spawn location to prevent unsafe location if world was regen using a
+                            // different seed.
+                            newWorld.setSpawnLocation(spawnLocation);
+                        }
+                        saveWorldsConfig();
+                        pluginManager.callEvent(new MVWorldRegeneratedEvent(newWorld));
+                    });
+        }
     }
 
     private DataTransfer<LoadedMultiverseWorld> regenWorldTransferData(
@@ -986,7 +1223,17 @@ public final class WorldManager {
     private Attempt<World, WorldCreatorFailureReason> createBukkitWorld(WorldCreator worldCreator) {
         return Try.of(() -> {
             this.loadTracker.add(worldCreator.name());
-            World world = worldCreator.createWorld();
+            World world;
+            try {
+                world = worldCreator.createWorld();
+            } catch (UnsupportedOperationException e) {
+                if (!scheduler.isRegionized()) {
+                    throw e;
+                }
+                // Folia cannot load worlds while it is running. Canvas can, from the global region thread.
+                throw new MultiverseWorldException(
+                        "This server does not support loading worlds other than the ones it loads on startup.", e);
+            }
             if (world == null) {
                 throw new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_CREATENULL));
             }
@@ -994,6 +1241,10 @@ public final class WorldManager {
             return world;
         }).onFailure(exception -> {
             Logging.severe("Failed to create bukkit world: " + worldCreator.name());
+            if (exception instanceof MultiverseWorldException && exception.getCause() instanceof UnsupportedOperationException) {
+                Logging.severe(String.valueOf(exception.getMessage()));
+                return;
+            }
             exception.printStackTrace();
         }).andFinally(() -> {
             this.loadTracker.remove(worldCreator.name());
@@ -1016,23 +1267,105 @@ public final class WorldManager {
             }
             unloadTracker.add(world.getName());
             if (!Bukkit.unloadWorld(world, save)) {
-                throwUnloadException(world);
+                throw createUnloadException(world, null);
             }
             Logging.fine("Bukkit unloaded world: " + world.getName());
-        }).andFinally(() -> unloadTracker.remove(world.getName()));
+        }).andFinally(() -> {
+            if (world != null) {
+                unloadTracker.remove(world.getName());
+            }
+        });
     }
 
-    private void throwUnloadException(World world) throws MultiverseWorldException {
+    /**
+     * Unloads a world on a server with region threading. Completes on the global region thread.
+     */
+    private CompletableFuture<Try<Void>> unloadBukkitWorldAsync(@Nullable World world, boolean save) {
+        if (world == null) {
+            return CompletableFuture.completedFuture(Try.success(null));
+        }
+        if (!CanvasCompatibility.canUnloadWorldAsync()) {
+            return CompletableFuture.completedFuture(Try.failure(new MultiverseWorldException(
+                    "This server does not support unloading worlds while it is running.")));
+        }
+
+        String worldName = world.getName();
+        CompletableFuture<Try<Void>> unloaded = new CompletableFuture<>();
+        unloadTracker.add(worldName);
+        CanvasCompatibility.unloadWorldAsync(world, save, result -> scheduler.executeGlobal(() -> {
+            unloadTracker.remove(worldName);
+            if (result.equals("SUCCESS")) {
+                Logging.fine("Bukkit unloaded world: " + worldName);
+                unloaded.complete(Try.success(null));
+                return;
+            }
+            Logging.fine("Bukkit failed to unload world %s: %s", worldName, result);
+            unloaded.complete(Try.failure(createUnloadException(world, result)));
+        })).onFailure(exception -> {
+            unloadTracker.remove(worldName);
+            unloaded.complete(Try.failure(exception));
+        });
+        return unloaded;
+    }
+
+    /**
+     * Runs a world action on the thread that is allowed to load and unload worlds, right away if that is the
+     * current thread.
+     */
+    private <T, F extends FailureReason> AsyncAttempt<T, F> onGlobalThread(
+            @NotNull Supplier<CompletableFuture<Attempt<T, F>>> action) {
+        CompletableFuture<Attempt<T, F>> result = new CompletableFuture<>();
+        Runnable task = () -> {
+            try {
+                action.get().whenComplete((attempt, throwable) -> {
+                    if (throwable == null) {
+                        result.complete(attempt);
+                        return;
+                    }
+                    Logging.severe("World action failed with an unexpected error: %s", throwable);
+                    throwable.printStackTrace();
+                    result.completeExceptionally(throwable);
+                });
+            } catch (Throwable throwable) {
+                Logging.severe("World action failed with an unexpected error: %s", throwable);
+                throwable.printStackTrace();
+                result.completeExceptionally(throwable);
+            }
+        };
+        if (scheduler.isGlobalOrStartupThread()) {
+            task.run();
+        } else {
+            scheduler.runGlobal(task);
+        }
+        return AsyncAttempt.fromAttemptFuture(result);
+    }
+
+    private <F extends FailureReason> CompletableFuture<Attempt<LoadedMultiverseWorld, F>> afterSpawnSetup(
+            @NotNull Attempt<LoadedMultiverseWorld, F> attempt) {
+        if (attempt.isFailure()) {
+            return completed(attempt);
+        }
+        return attempt.get().getSpawnSetup().thenApply(ignore -> attempt);
+    }
+
+    private <T, F extends FailureReason> CompletableFuture<Attempt<T, F>> completed(@NotNull Attempt<T, F> attempt) {
+        return CompletableFuture.completedFuture(attempt);
+    }
+
+    private MultiverseWorldException createUnloadException(@NotNull World world, @Nullable String serverReason) {
         var defaultWorldName = getDefaultWorld().map(LoadedMultiverseWorld::getName).getOrElse("");
         if (Objects.equals(world.getName(), defaultWorldName)) {
-            throw new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADDEFAULTWORLD,
+            return new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADDEFAULTWORLD,
                     Replace.WORLD.with(world.getName())));
         }
         if (!world.getPlayers().isEmpty()) {
-            throw new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADPLAYERSINWORLD,
+            return new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADPLAYERSINWORLD,
                     replace("{count}").with(world.getPlayers().size())));
         }
-        throw new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADERROR));
+        if (serverReason != null) {
+            return new MultiverseWorldException("The server refused to unload the world: " + serverReason);
+        }
+        return new MultiverseWorldException(Message.of(MVCorei18n.EXCEPTION_MULTIVERSEWORLD_UNLOADERROR));
     }
 
     /**

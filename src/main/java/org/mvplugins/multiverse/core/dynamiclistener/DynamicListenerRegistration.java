@@ -133,8 +133,12 @@ public final class DynamicListenerRegistration {
     }
 
     private Class<? extends Event> getEventClassFromString(String className) {
-        return ReflectHelper.tryGetClass(className)
-                .onFailure(throwable -> Logging.fine("Failed to find event class: %s", className))
+        Try<Class<?>> eventClass = ReflectHelper.tryGetClass(className);
+        if (eventClass.isFailure()) {
+            Logging.fine("Failed to find event class: %s", className);
+            return null;
+        }
+        return eventClass
                 .filter(Event.class::isAssignableFrom)
                 .onFailure(throwable -> Logging.warning("Class is not an Event: %s", className))
                 .map(clazz -> (Class<? extends Event>) clazz.asSubclass(Event.class))

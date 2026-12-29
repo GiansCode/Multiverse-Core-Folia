@@ -20,6 +20,7 @@ import org.mvplugins.multiverse.core.command.flags.UnsafeFlags;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.world.WorldManager;
 
 @Service
@@ -28,12 +29,18 @@ class SetSpawnCommand extends CoreCommand {
     private final WorldManager worldManager;
     private final BlockSafety blockSafety;
     private final UnsafeFlags flags;
+    private final CoreScheduler scheduler;
 
     @Inject
-    SetSpawnCommand(@NotNull WorldManager worldManager, @NotNull BlockSafety blockSafety, @NotNull UnsafeFlags flags) {
+    SetSpawnCommand(
+            @NotNull WorldManager worldManager,
+            @NotNull BlockSafety blockSafety,
+            @NotNull UnsafeFlags flags,
+            @NotNull CoreScheduler scheduler) {
         this.worldManager = worldManager;
         this.blockSafety = blockSafety;
         this.flags = flags;
+        this.scheduler = scheduler;
     }
 
     @CommandAlias("mvsetspawn")
@@ -56,11 +63,36 @@ class SetSpawnCommand extends CoreCommand {
         ParsedCommandFlags parsedFlags = flags.parse(flagArray);
         Location location = playerLocation.value();
 
-        if (!parsedFlags.hasFlag(flags.unsafe) && !blockSafety.canSpawnAtLocationSafely(location)) {
+        if (parsedFlags.hasFlag(flags.unsafe)) {
+            setSpawn(issuer, location);
+            return;
+        }
+        if (scheduler.isOwnedByCurrentThread(location)) {
+            setSpawnIfSafe(issuer, location);
+            return;
+        }
+        // The blocks have to be looked at by the thread that owns them, with the chunk loaded.
+        location.getWorld().getChunkAtAsync(location).whenComplete((chunk, throwable) -> {
+            if (throwable != null) {
+                issuer.sendMessage(MVCorei18n.SETSPAWN_FAILED,
+                        Replace.WORLD.with(location.getWorld().getName()),
+                        Replace.ERROR.with(throwable));
+                return;
+            }
+            scheduler.executeAtLocation(location, () -> setSpawnIfSafe(issuer, location));
+        });
+    }
+
+    private void setSpawnIfSafe(MVCommandIssuer issuer, Location location) {
+        if (!blockSafety.canSpawnAtLocationSafely(location)) {
             issuer.sendMessage(MVCorei18n.SETSPAWN_UNSAFE);
             return;
         }
+        // Back to where the worlds are managed from.
+        scheduler.executeGlobal(() -> setSpawn(issuer, location));
+    }
 
+    private void setSpawn(MVCommandIssuer issuer, Location location) {
         worldManager.getLoadedWorld(location.getWorld())
                 .peek(mvWorld -> mvWorld.setSpawnLocation(location)
                         .andThenTry(worldManager::saveWorldsConfig)
@@ -82,8 +114,12 @@ class SetSpawnCommand extends CoreCommand {
     @Service
     private static final class LegacyAlias extends SetSpawnCommand implements LegacyAliasCommand {
         @Inject
-        LegacyAlias(@NotNull WorldManager worldManager, @NotNull BlockSafety blockSafety, @NotNull UnsafeFlags flags) {
-            super(worldManager, blockSafety, flags);
+        LegacyAlias(
+                @NotNull WorldManager worldManager,
+                @NotNull BlockSafety blockSafety,
+                @NotNull UnsafeFlags flags,
+                @NotNull CoreScheduler scheduler) {
+            super(worldManager, blockSafety, flags, scheduler);
         }
 
         @Override

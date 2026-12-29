@@ -2,6 +2,8 @@ package org.mvplugins.multiverse.core.world;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import com.dumptruckman.minecraft.util.Logging;
 import io.vavr.control.Option;
@@ -11,11 +13,13 @@ import org.bukkit.World;
 import org.bukkit.WorldBorder;
 import org.bukkit.WorldType;
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 
 import org.mvplugins.multiverse.core.MultiverseCore;
 import org.mvplugins.multiverse.core.teleportation.BlockSafety;
 import org.mvplugins.multiverse.core.teleportation.LocationManipulation;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.world.entity.EntityPurger;
 import org.mvplugins.multiverse.core.world.location.NullSpawnLocation;
 import org.mvplugins.multiverse.core.world.location.SpawnLocation;
@@ -30,11 +34,15 @@ import org.mvplugins.multiverse.core.world.location.SpawnLocation;
  */
 public final class LoadedMultiverseWorld extends MultiverseWorld {
 
+    private static final long SPAWN_SETUP_TIMEOUT_TICKS = 20 * 30;
+
     private final UUID worldUid;
 
     private final BlockSafety blockSafety;
     private final LocationManipulation locationManipulation;
     private final EntityPurger entityPurger;
+    private final CoreScheduler scheduler;
+    private CompletableFuture<Void> spawnSetup = CompletableFuture.completedFuture(null);
 
     LoadedMultiverseWorld(
             @NotNull World world,
@@ -46,6 +54,7 @@ public final class LoadedMultiverseWorld extends MultiverseWorld {
         this.blockSafety = multiverseCore.getServiceLocator().getService(BlockSafety.class);
         this.locationManipulation = multiverseCore.getServiceLocator().getService(LocationManipulation.class);
         this.entityPurger = multiverseCore.getServiceLocator().getService(EntityPurger.class);
+        this.scheduler = multiverseCore.getServiceLocator().getService(CoreScheduler.class);
 
         setupWorldConfig(world);
         setupSpawnLocation(world);
@@ -63,9 +72,50 @@ public final class LoadedMultiverseWorld extends MultiverseWorld {
     private void setupSpawnLocation(World world) {
         Location spawnLocation = worldConfig.getSpawnLocation();
         if (spawnLocation == null || spawnLocation instanceof NullSpawnLocation) {
-            SpawnLocation newLocation = new SpawnLocation(readSpawnFromWorld(world));
-            worldConfig.setSpawnLocation(newLocation);
+            Location worldSpawn = world.getSpawnLocation();
+            if (scheduler.isOwnedByCurrentThread(worldSpawn)) {
+                worldConfig.setSpawnLocation(new SpawnLocation(readSpawnFromWorld(world)));
+                return;
+            }
+            // The blocks at the spawn belong to a region that is not ticking on this thread. Go with the spawn of
+            // the world for now, and have that region correct it if it turns out to be unsafe.
+            worldConfig.setSpawnLocation(new SpawnLocation(worldSpawn));
+            Location provisionalSpawn = getSpawnLocation();
+            CompletableFuture<Void> setup = new CompletableFuture<>();
+            spawnSetup = setup;
+            scheduler.runGlobalLater(() -> setup.complete(null), SPAWN_SETUP_TIMEOUT_TICKS);
+            world.getChunkAtAsync(worldSpawn).whenComplete((chunk, throwable) -> {
+                if (throwable != null) {
+                    scheduler.executeGlobal(() -> setup.complete(null));
+                    return;
+                }
+                scheduler.executeAtLocation(worldSpawn, () -> {
+                    Location safeSpawn;
+                    try {
+                        safeSpawn = readSpawnFromWorld(world);
+                    } catch (Throwable e) {
+                        scheduler.executeGlobal(() -> setup.complete(null));
+                        throw e;
+                    }
+                    scheduler.executeGlobal(() -> {
+                        try {
+                            if (!safeSpawn.equals(worldSpawn) && provisionalSpawn.equals(getSpawnLocation())) {
+                                worldConfig.setSpawnLocation(new SpawnLocation(safeSpawn));
+                            }
+                        } finally {
+                            setup.complete(null);
+                        }
+                    });
+                });
+            });
         }
+    }
+
+    /**
+     * Completes on the global thread once the spawn location of this world has been checked for safety.
+     */
+    CompletableFuture<Void> getSpawnSetup() {
+        return spawnSetup;
     }
 
     private Location readSpawnFromWorld(World world) {
@@ -100,7 +150,8 @@ public final class LoadedMultiverseWorld extends MultiverseWorld {
         // If it's a standard end world, let's check in a better place:
         Logging.fine("Checking for a safe location using top block...");
         Location newerSpawn;
-        newerSpawn = blockSafety.getTopBlock(new Location(world, 0, 0, 0));
+        Location worldOrigin = new Location(world, 0, 0, 0);
+        newerSpawn = scheduler.isOwnedByCurrentThread(worldOrigin) ? blockSafety.getTopBlock(worldOrigin) : null;
         if (newerSpawn != null) {
             Logging.info("New Spawn for '%s' is located at: %s",
                     this.getName(), locationManipulation.locationToString(newerSpawn));
@@ -133,6 +184,23 @@ public final class LoadedMultiverseWorld extends MultiverseWorld {
      */
     public Option<World> getBukkitWorld() {
         return Option.of(Bukkit.getWorld(worldUid));
+    }
+
+    /**
+     * Runs an action that changes world wide state of the Bukkit world, such as its difficulty, weather, time,
+     * spawn or game rules, on the thread that is allowed to do so.
+     * <br/>
+     * That is the main thread, or the global region thread on servers with region threading. The action runs right
+     * away if this is called from that thread, and during the next tick otherwise. It does not run if the world got
+     * unloaded in the meantime.
+     *
+     * @param action The action to run with the Bukkit world.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public void applyToBukkitWorld(@NotNull Consumer<World> action) {
+        scheduler.executeGlobal(() -> getBukkitWorld().peek(action));
     }
 
     /**

@@ -8,27 +8,33 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 
-import org.mvplugins.multiverse.core.MultiverseCore;
+import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.destination.DestinationInstance;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 
 /**
  * Teleports entities safely and asynchronously. Provider for the {@link AsyncSafetyTeleporter}.
  */
 @Service
 public final class AsyncSafetyTeleporter {
-    @NotNull
-    private final MultiverseCore multiverseCore;
+    private final CoreScheduler scheduler;
+    private final CoreConfig config;
+    private final TeleportEntryHandler entryHandler;
     private final BlockSafety blockSafety;
     private final TeleportQueue teleportQueue;
     private final PluginManager pluginManager;
 
     @Inject
     AsyncSafetyTeleporter(
-            @NotNull MultiverseCore multiverseCore,
+            @NotNull CoreScheduler scheduler,
+            @NotNull CoreConfig config,
+            @NotNull TeleportEntryHandler entryHandler,
             @NotNull BlockSafety blockSafety,
             @NotNull TeleportQueue teleportQueue,
             @NotNull PluginManager pluginManager) {
-        this.multiverseCore = multiverseCore;
+        this.scheduler = scheduler;
+        this.config = config;
+        this.entryHandler = entryHandler;
         this.blockSafety = blockSafety;
         this.teleportQueue = teleportQueue;
         this.pluginManager = pluginManager;
@@ -42,7 +48,9 @@ public final class AsyncSafetyTeleporter {
      */
     public AsyncSafetyTeleporterAction to(@Nullable Location location) {
         return new AsyncSafetyTeleporterAction(
-                multiverseCore,
+                scheduler,
+                config,
+                entryHandler,
                 blockSafety,
                 teleportQueue,
                 pluginManager,
@@ -58,7 +66,9 @@ public final class AsyncSafetyTeleporter {
      */
     public AsyncSafetyTeleporterAction to(@Nullable DestinationInstance<?, ?> destination) {
         return new AsyncSafetyTeleporterAction(
-                multiverseCore,
+                scheduler,
+                config,
+                entryHandler,
                 blockSafety,
                 teleportQueue,
                 pluginManager,

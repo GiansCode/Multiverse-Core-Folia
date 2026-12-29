@@ -10,6 +10,7 @@ public sealed interface CoreListener extends DynamicListener permits
         MVEntityListener,
         MVPlayerListener,
         MVPortalListener,
+        MVRegionizedPlayerListener,
         MVWeatherListener,
         MVWorldListener
 { }

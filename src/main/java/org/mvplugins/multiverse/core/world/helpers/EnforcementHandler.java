@@ -10,6 +10,7 @@ import org.jvnet.hk2.annotations.Service;
 
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.permissions.CorePermissionsChecker;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
 import org.mvplugins.multiverse.core.world.WorldManager;
 
@@ -19,12 +20,18 @@ public final class EnforcementHandler {
     private final CoreConfig config;
     private final CorePermissionsChecker permissionsChecker;
     private final Provider<WorldManager> worldManagerProvider;
+    private final CoreScheduler scheduler;
 
     @Inject
-    EnforcementHandler(CoreConfig config, CorePermissionsChecker permissionsChecker, Provider<WorldManager> worldManagerProvider) {
+    EnforcementHandler(
+            CoreConfig config,
+            CorePermissionsChecker permissionsChecker,
+            Provider<WorldManager> worldManagerProvider,
+            CoreScheduler scheduler) {
         this.config = config;
         this.permissionsChecker = permissionsChecker;
         this.worldManagerProvider = worldManagerProvider;
+        this.scheduler = scheduler;
     }
 
     /**
@@ -36,7 +43,8 @@ public final class EnforcementHandler {
         if (!config.getEnforceGameMode()) {
             return;
         }
-        world.getPlayers().peek(players -> players.forEach(this::handleGameModeEnforcement));
+        world.getPlayers().peek(players -> players.forEach(player ->
+                scheduler.executeForEntity(player, () -> handleGameModeEnforcement(player), null)));
     }
 
     /**
@@ -70,7 +78,8 @@ public final class EnforcementHandler {
         if (!config.getEnforceFlight()) {
             return;
         }
-        world.getPlayers().peek(players -> players.forEach(this::handleFlightEnforcement));
+        world.getPlayers().peek(players -> players.forEach(player ->
+                scheduler.executeForEntity(player, () -> handleFlightEnforcement(player), null)));
     }
 
     /**

@@ -12,6 +12,7 @@ import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.utils.StringFormatter;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -24,7 +25,8 @@ public final class EntitySpawnConfig {
     EntitySpawnConfig(@NotNull CoreConfig config,
                       @NotNull Map<SpawnCategory, SpawnCategoryConfig> spawnCategoriesConfig) {
         this.config = config;
-        this.spawnCategoriesConfig = spawnCategoriesConfig;
+        // Spawn events of different regions read this at the same time.
+        this.spawnCategoriesConfig = Collections.synchronizedMap(spawnCategoriesConfig);
     }
 
     public @NotNull SpawnCategoryConfig getSpawnCategoryConfig(@NotNull SpawnCategory spawnCategory) {

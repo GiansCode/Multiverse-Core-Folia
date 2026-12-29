@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import io.vavr.control.Either;
+import org.jetbrains.annotations.ApiStatus;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement;
 
 /**
@@ -62,6 +63,23 @@ public final class AsyncAttempt<T, F extends FailureReason> {
      */
     public static <T, F extends FailureReason> AsyncAttempt<T, F> fromAttempt(Attempt<T, F> attempt) {
         return new AsyncAttempt<>(CompletableFuture.completedFuture(attempt));
+    }
+
+    /**
+     * Creates an {@link AsyncAttempt} from a future that will hold the {@link Attempt} once it is known. The future
+     * should never complete exceptionally, as failures are expected to be described by the attempt.
+     *
+     * @param future The future holding the attempt.
+     * @param <T> The type of the successful result.
+     * @param <F> The type representing failure reasons.
+     * @return An instance of {@link AsyncAttempt}.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public static <T, F extends FailureReason> AsyncAttempt<T, F> fromAttemptFuture(
+            CompletableFuture<Attempt<T, F>> future) {
+        return new AsyncAttempt<>(future);
     }
 
     /**
@@ -170,6 +188,19 @@ public final class AsyncAttempt<T, F extends FailureReason> {
     }
 
     /**
+     * Accepts the value once the attempt is known to be a success.
+     *
+     * @param consumer The consumer for the successful result.
+     * @return An {@link AsyncAttempt} that completes after the consumer has run.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public AsyncAttempt<T, F> onSuccess(Consumer<T> consumer) {
+        return new AsyncAttempt<>(future.thenApply(attempt -> attempt.onSuccess(consumer)));
+    }
+
+    /**
      * Executes a runnable if this {@link AsyncAttempt} fails.
      *
      * @param runnable The action to execute on failure.
@@ -206,6 +237,18 @@ public final class AsyncAttempt<T, F extends FailureReason> {
      */
     public Attempt<T, F> toAttempt() {
         return future.join();
+    }
+
+    /**
+     * Gets the future holding the {@link Attempt} once it is known.
+     *
+     * @return The future for this attempt. Completing or cancelling it does not affect this {@link AsyncAttempt}.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public CompletableFuture<Attempt<T, F>> toFuture() {
+        return future.copy();
     }
 
     CompletableFuture<Attempt<T, F>> getFuture() {

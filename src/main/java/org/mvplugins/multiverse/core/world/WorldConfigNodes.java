@@ -135,7 +135,7 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(world -> {
+                loadedWorld.applyToBukkitWorld(world -> {
                     if (!world.isClearWeather() && !newValue) {
                         world.setThundering(false);
                         world.setStorm(false);
@@ -163,7 +163,7 @@ final class WorldConfigNodes {
             .defaultValue(Difficulty.NORMAL)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> bukkitWorld.setDifficulty(newValue));
+                loadedWorld.applyToBukkitWorld(bukkitWorld -> bukkitWorld.setDifficulty(newValue));
             }));
 
     final ConfigNode<Boolean> entryFeeEnabled = node(ConfigNode.builder("entry-fee.enabled", Boolean.class)
@@ -235,7 +235,7 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((sender, oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
+                loadedWorld.applyToBukkitWorld(bukkitWorld -> {
                     bukkitWorld.setKeepSpawnInMemory(newValue);
                     if (bukkitWorld.getKeepSpawnInMemory() != newValue) {
                         sender.sendMessage(ChatColor.RED + "Keep spawn in memory feature has been removed by " +
@@ -259,7 +259,7 @@ final class WorldConfigNodes {
             .defaultValue(true)
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> bukkitWorld.setPVP(newValue));
+                loadedWorld.applyToBukkitWorld(bukkitWorld -> bukkitWorld.setPVP(newValue));
             }));
 
     final ConfigNode<String> respawnWorld = node(ConfigNode.builder("respawn-world", String.class)
@@ -285,10 +285,8 @@ final class WorldConfigNodes {
             .onLoadAndChange((oldValue, newValue) -> {
                 if (!(world instanceof LoadedMultiverseWorld loadedWorld)) return;
                 if (newValue == null || newValue instanceof NullSpawnLocation) return;
-                loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
-                    newValue.setWorld(bukkitWorld);
-                    bukkitWorld.setSpawnLocation(newValue);
-                });
+                loadedWorld.getBukkitWorld().peek(newValue::setWorld);
+                loadedWorld.applyToBukkitWorld(bukkitWorld -> bukkitWorld.setSpawnLocation(newValue));
             }));
 
     final ConfigNode<EntitySpawnConfig> enititySpawnConfig = node(ConfigNode.builder("spawning", EntitySpawnConfig.class)

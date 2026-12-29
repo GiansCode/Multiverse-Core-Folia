@@ -1,5 +1,6 @@
 package org.mvplugins.multiverse.core.config.handle;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,8 @@ public abstract class BaseConfigurationHandle<C extends ConfigurationSection> {
         this.logger = logger;
         this.nodes = nodes;
         this.migrator = migrator;
-        this.nodeValueMap = new HashMap<>(nodes.size());
+        // Values are read by whichever thread handles an event, while commands change them.
+        this.nodeValueMap = Collections.synchronizedMap(new HashMap<>(nodes.size()));
     }
 
     /**

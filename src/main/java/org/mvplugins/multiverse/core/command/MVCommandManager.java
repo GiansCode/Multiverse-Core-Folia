@@ -29,6 +29,7 @@ import org.mvplugins.multiverse.core.locale.PluginLocales;
 import org.mvplugins.multiverse.core.locale.message.LocalizedMessage;
 import org.mvplugins.multiverse.core.world.WorldManager;
 import org.mvplugins.multiverse.core.world.helpers.WorldNameChecker;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 
 /**
  * Main class to manage permissions.
@@ -43,6 +44,7 @@ public class MVCommandManager extends PaperCommandManager {
     private final MVCommandPermissions commandPermissions;
     private final CoreConfig config;
     private final PluginLocales pluginLocales;
+    private final CoreScheduler scheduler;
 
     @Inject
     MVCommandManager(
@@ -54,9 +56,11 @@ public class MVCommandManager extends PaperCommandManager {
             @NotNull WorldManager worldManager,
             @NotNull WorldNameChecker worldNameChecker,
             @NotNull MVCommandPermissions commandPermissions,
-            @NotNull CoreConfig config
+            @NotNull CoreConfig config,
+            @NotNull CoreScheduler scheduler
             ) {
         super(plugin);
+        this.scheduler = scheduler;
         this.flagsManager = flagsManager;
         this.commandQueueManager = commandQueueManager;
         this.commandContextsProvider = commandContextsProvider;
@@ -201,7 +205,7 @@ public class MVCommandManager extends PaperCommandManager {
 
     @Override
     public RootCommand createRootCommand(String cmd) {
-        return new MVRootCommand(this, cmd);
+        return new MVRootCommand(this, cmd, scheduler);
     }
 
     @Override

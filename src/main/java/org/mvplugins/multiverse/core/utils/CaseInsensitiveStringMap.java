@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A map with case-insensitive String keys. All keys are stored in lower-case form.
@@ -22,8 +23,29 @@ public class CaseInsensitiveStringMap<T> implements Map<String, T> {
 
     private final Map<String, T> map;
 
+    /**
+     * Creates a new case-insensitive map.
+     */
     public CaseInsensitiveStringMap() {
-        map = new HashMap<>();
+        this(new HashMap<>());
+    }
+
+    private CaseInsensitiveStringMap(Map<String, T> map) {
+        this.map = map;
+    }
+
+    /**
+     * Creates a new case-insensitive map that can be read and modified from multiple threads at once.
+     * Null values are not supported.
+     *
+     * @param <T> The type of values in the map.
+     * @return The new map.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public static <T> CaseInsensitiveStringMap<T> concurrent() {
+        return new CaseInsensitiveStringMap<>(new ConcurrentHashMap<>());
     }
 
     @Override

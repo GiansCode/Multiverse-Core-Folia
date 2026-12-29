@@ -76,6 +76,16 @@ public final class ConcurrentPlayerWorldTracker implements Listener {
         setPlayerWorld(event.getPlayer());
     }
 
+    /**
+     * Records the world the player is in now. Used where the server does not fire a PlayerChangedWorldEvent.
+     *
+     * @param player The player whose world to record.
+     */
+    @ApiStatus.Internal
+    public void updatePlayerWorld(@NotNull Player player) {
+        playerWorldMap.computeIfPresent(player.getName(), (name, world) -> player.getWorld().getName());
+    }
+
     private void setPlayerWorld(Player player) {
         String playerName = player.getName();
         String worldName = player.getWorld().getName();

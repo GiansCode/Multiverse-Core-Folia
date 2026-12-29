@@ -8,10 +8,10 @@
 package org.mvplugins.multiverse.core.anchor;
 
 import java.io.File;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.dumptruckman.minecraft.util.Logging;
 import io.vavr.control.Option;
@@ -63,7 +63,7 @@ public final class AnchorManager {
         this.entryCheckerProvider = entryCheckerProvider;
         this.worldManager = worldManager;
 
-        this.anchors = new HashMap<>();
+        this.anchors = new ConcurrentHashMap<>();
     }
 
     /**
@@ -118,7 +118,7 @@ public final class AnchorManager {
      * @return The {@link Location}.
      */
     public Option<MultiverseAnchor> getAnchor(String anchorName) {
-        return Option.of(anchors.get(anchorName));
+        return anchorName == null ? Option.none() : Option.of(anchors.get(anchorName));
     }
 
     /**

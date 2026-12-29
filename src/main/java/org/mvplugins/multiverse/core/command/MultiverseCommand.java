@@ -16,4 +16,14 @@ import org.mvplugins.multiverse.core.command.flag.ParsedCommandFlags;
  */
 @Contract
 public abstract class MultiverseCommand extends BaseCommand {
+
+    /**
+     * Whether this command should be moved to the global region thread on regionized servers such as Folia.
+     * Commands that return true must dispatch any entity or block access through the scheduler.
+     *
+     * @return True if the command runs on the global thread.
+     */
+    public boolean runsOnGlobalThread() {
+        return false;
+    }
 }

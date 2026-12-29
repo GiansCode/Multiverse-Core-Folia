@@ -3,6 +3,7 @@ package org.mvplugins.multiverse.core.world;
 import com.google.common.base.Strings;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
+import com.google.common.collect.Multimaps;
 import io.vavr.control.Option;
 import jakarta.inject.Inject;
 import org.bukkit.NamespacedKey;
@@ -13,11 +14,11 @@ import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.core.utils.CaseInsensitiveStringMap;
 import org.mvplugins.multiverse.core.world.key.WorldKeyOrName;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Service
 final class WorldStore {
@@ -54,16 +55,16 @@ final class WorldStore {
 
     @Inject
     private WorldStore() {
-        this.loadedList = new ArrayList<>();
-        this.unloadedList = new ArrayList<>();
-        this.worldList = new ArrayList<>();
+        this.loadedList = new CopyOnWriteArrayList<>();
+        this.unloadedList = new CopyOnWriteArrayList<>();
+        this.worldList = new CopyOnWriteArrayList<>();
 
-        this.loadedMap = new CaseInsensitiveStringMap<>();
-        this.unloadedMap = new CaseInsensitiveStringMap<>();
-        this.aliasMap = HashMultimap.create();
+        this.loadedMap = CaseInsensitiveStringMap.concurrent();
+        this.unloadedMap = CaseInsensitiveStringMap.concurrent();
+        this.aliasMap = Multimaps.synchronizedSetMultimap(HashMultimap.create());
     }
 
-    void putUnloadedWorld(MultiverseWorld world) {
+    synchronized void putUnloadedWorld(MultiverseWorld world) {
         if (world instanceof LoadedMultiverseWorld) {
             throw new IllegalArgumentException("Loaded world cannot be put in unloaded map");
         }
@@ -75,7 +76,7 @@ final class WorldStore {
         worldList.add(world);
     }
 
-    void putLoadedWorld(LoadedMultiverseWorld world) {
+    synchronized void putLoadedWorld(LoadedMultiverseWorld world) {
         loadedMap.put(world.getKey().toString(), world);
         loadedMap.put(world.getName(), world);
 
@@ -86,7 +87,7 @@ final class WorldStore {
         worldList.add(world);
     }
 
-    void removeWorld(MultiverseWorld world) {
+    synchronized void removeWorld(MultiverseWorld world) {
         LoadedMultiverseWorld loadedRef = loadedMap.get(world.getKey().toString());
         MultiverseWorld unloadedRef = unloadedMap.get(world.getKey().toString());
 
@@ -107,7 +108,7 @@ final class WorldStore {
         aliasMap.remove(world.getColourlessAlias(), world.getKey().toString());
     }
 
-    void removeLoadedWorld(LoadedMultiverseWorld world) {
+    synchronized void removeLoadedWorld(LoadedMultiverseWorld world) {
         // remove from list
         loadedList.remove(world);
         worldList.remove(world);
@@ -120,7 +121,7 @@ final class WorldStore {
         unloadedList.add(unloadedMap.get(world.getKey().toString()));
     }
 
-    void changeLegacyWorldName(@Nullable String oldName, @Nullable String newName, @NotNull NamespacedKey worldKey) {
+    synchronized void changeLegacyWorldName(@Nullable String oldName, @Nullable String newName, @NotNull NamespacedKey worldKey) {
         if (Objects.equals(oldName, newName)) {
             return;
         }
@@ -143,7 +144,7 @@ final class WorldStore {
         }
     }
 
-    void changeAlias(@Nullable String oldAlias, @Nullable String newAlias, @NotNull NamespacedKey worldKey) {
+    synchronized void changeAlias(@Nullable String oldAlias, @Nullable String newAlias, @NotNull NamespacedKey worldKey) {
         if (Objects.equals(oldAlias, newAlias)) {
             // nothing changed, ignore
             return;
@@ -287,8 +288,10 @@ final class WorldStore {
             return null;
         }
         //TODO: Not sure if we should fail if there is multiple alias of the same name, but for now just return the first one
-        return aliasMap.get(worldNameOrAlias.toLowerCase(Locale.ROOT)).stream()
-                .findFirst()
-                .orElse(worldNameOrAlias);
+        synchronized (aliasMap) {
+            return aliasMap.get(worldNameOrAlias.toLowerCase(Locale.ROOT)).stream()
+                    .findFirst()
+                    .orElse(worldNameOrAlias);
+        }
     }
 }

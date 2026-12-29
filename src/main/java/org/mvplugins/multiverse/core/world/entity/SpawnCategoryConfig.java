@@ -73,7 +73,7 @@ public final class SpawnCategoryConfig {
         if (!(world instanceof LoadedMultiverseWorld loadedWorld)) {
             return;
         }
-        loadedWorld.getBukkitWorld().peek(bukkitWorld -> {
+        loadedWorld.applyToBukkitWorld(bukkitWorld -> {
             applyTickPerSpawns(bukkitWorld);
             applySpawnLimit(bukkitWorld);
         });

@@ -13,6 +13,8 @@ import org.mvplugins.multiverse.core.destination.DestinationInstance;
 import org.mvplugins.multiverse.core.locale.MVCorei18n;
 import org.mvplugins.multiverse.core.locale.message.Message;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
+import org.mvplugins.multiverse.core.utils.compatibility.PlayerCompatibility;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 
 /**
  * Destination instance implementation for the {@link BedDestination}.
@@ -59,12 +61,27 @@ public final class BedDestinationInstance extends DestinationInstance<BedDestina
     @Override
     public @NotNull Option<Location> getLocation(@NotNull Entity teleportee) {
         if (player != null) {
-            return Option.of(player.getBedSpawnLocation());
+            return Option.of(getBedSpawnLocation(player));
         }
         if (teleportee instanceof Player) {
-            return Option.of(((Player) teleportee).getBedSpawnLocation());
+            return Option.of(getBedSpawnLocation((Player) teleportee));
         }
         return Option.none();
+    }
+
+    private @Nullable Location getBedSpawnLocation(Player bedOwner) {
+        // Looking the bed up the old way reads blocks that the current thread may not own.
+        return CoreScheduler.isRegionizedServer()
+                ? PlayerCompatibility.getRespawnLocation(bedOwner)
+                : bedOwner.getBedSpawnLocation();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public @NotNull Entity getLocationSource(@NotNull Entity teleportee) {
+        return player != null ? player : teleportee;
     }
 
     /**

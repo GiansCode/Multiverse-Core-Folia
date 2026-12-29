@@ -5,7 +5,6 @@ import com.dumptruckman.minecraft.util.Logging;
 import io.papermc.lib.PaperLib;
 import io.vavr.control.Either;
 import io.vavr.control.Try;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
@@ -14,12 +13,13 @@ import org.bukkit.plugin.PluginManager;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.mvplugins.multiverse.core.MultiverseCore;
+import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.destination.DestinationInstance;
 import org.mvplugins.multiverse.core.event.MVTeleportDestinationEvent;
 import org.mvplugins.multiverse.core.utils.result.AsyncAttempt;
 import org.mvplugins.multiverse.core.utils.result.AsyncAttemptsAggregate;
 import org.mvplugins.multiverse.core.utils.result.Attempt;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,8 +29,9 @@ import java.util.List;
  */
 public final class AsyncSafetyTeleporterAction {
 
-    @NotNull
-    private final MultiverseCore multiverseCore;
+    private final CoreScheduler scheduler;
+    private final CoreConfig config;
+    private final TeleportEntryHandler entryHandler;
     private final BlockSafety blockSafety;
     private final TeleportQueue teleportQueue;
     private final PluginManager pluginManager;
@@ -41,12 +42,16 @@ public final class AsyncSafetyTeleporterAction {
     private @Nullable CommandSender teleporter = null;
 
     AsyncSafetyTeleporterAction(
-            @NotNull MultiverseCore multiverseCore,
+            @NotNull CoreScheduler scheduler,
+            @NotNull CoreConfig config,
+            @NotNull TeleportEntryHandler entryHandler,
             @NotNull BlockSafety blockSafety,
             @NotNull TeleportQueue teleportQueue,
             @NotNull PluginManager pluginManager,
             @NotNull Either<Location, DestinationInstance<?, ?>> locationOrDestination) {
-        this.multiverseCore = multiverseCore;
+        this.scheduler = scheduler;
+        this.config = config;
+        this.entryHandler = entryHandler;
         this.blockSafety = blockSafety;
         this.teleportQueue = teleportQueue;
         this.pluginManager = pluginManager;
@@ -125,6 +130,11 @@ public final class AsyncSafetyTeleporterAction {
     @ApiStatus.AvailableSince("5.1")
     public AsyncAttemptsAggregate<Void, TeleportFailureReason> teleportSingle(@NotNull Entity teleportee) {
         var localTeleporter = this.teleporter == null ? teleportee : this.teleporter;
+        if (scheduler.isRegionized()) {
+            return AsyncAttemptsAggregate.allOf(AsyncAttempt.fromAttemptFuture(new RegionizedTeleport(
+                    scheduler, blockSafety, entryHandler, this, locationOrDestination, checkSafety, passengerMode,
+                    config.getTeleportIntercept(), teleportee, localTeleporter).start()));
+        }
 
         return getLocation(teleportee).mapAttempt(this::doSafetyCheck)
                 .onSuccess(() -> {
@@ -158,7 +168,7 @@ public final class AsyncSafetyTeleporterAction {
         return teleportSingle(teleportee).getAttempts().get(0);
     }
 
-    private Attempt<Location, TeleportFailureReason> getLocation(@NotNull Entity teleportee) {
+    Attempt<Location, TeleportFailureReason> getLocation(@NotNull Entity teleportee) {
         return this.locationOrDestination.fold(
                 this::parseLocation,
                 destination -> parseDestination(teleportee, destination)
@@ -244,7 +254,7 @@ public final class AsyncSafetyTeleporterAction {
         return AsyncAttemptsAggregate.allOfAggregate(toTeleport.stream()
                         .map(passenger -> doAsyncTeleport(passenger, location))
                         .toList())
-                .onSuccess(() -> Bukkit.getScheduler().runTask(multiverseCore, () -> {
+                .onSuccess(() -> scheduler.runGlobal(() -> {
                     passengers.forEach(teleportee::addPassenger);
                     Logging.finer("Mounted %d passengers to %s", passengers.size(), teleportee.getName());
                 }));
@@ -273,6 +283,6 @@ public final class AsyncSafetyTeleporterAction {
     private void applyPostTeleportVelocity(@NotNull Entity teleportee) {
         locationOrDestination.peek(destination ->
                 destination.getVelocity(teleportee).peek(velocity ->
-                        Bukkit.getScheduler().runTaskLater(multiverseCore, () -> teleportee.setVelocity(velocity), 1L)));
+                        scheduler.runGlobalLater(() -> teleportee.setVelocity(velocity), 1L)));
     }
 }

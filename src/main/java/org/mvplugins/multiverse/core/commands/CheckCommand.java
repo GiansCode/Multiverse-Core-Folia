@@ -19,6 +19,7 @@ import org.mvplugins.multiverse.core.locale.message.Message;
 import org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace;
 import org.mvplugins.multiverse.core.permissions.CorePermissionsChecker;
 import org.mvplugins.multiverse.core.teleportation.LocationManipulation;
+import org.mvplugins.multiverse.core.utils.scheduler.CoreScheduler;
 
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
 
@@ -27,14 +28,17 @@ class CheckCommand extends CoreCommand {
 
     private final CorePermissionsChecker corePermissionsChecker;
     private final LocationManipulation locationManipulation;
+    private final CoreScheduler scheduler;
 
     @Inject
     CheckCommand(
             @NotNull CorePermissionsChecker corePermissionsChecker,
-            @NotNull LocationManipulation locationManipulation
+            @NotNull LocationManipulation locationManipulation,
+            @NotNull CoreScheduler scheduler
     ) {
         this.corePermissionsChecker = corePermissionsChecker;
         this.locationManipulation = locationManipulation;
+        this.scheduler = scheduler;
     }
 
     @Subcommand("check")
@@ -57,11 +61,11 @@ class CheckCommand extends CoreCommand {
                         : MVCorei18n.CHECK_NOPERMISSION,
                 Replace.PLAYER.with(player.getName()),
                 Replace.DESTINATION.with(destination));
-        issuer.sendInfo(MVCorei18n.CHECK_LOCATION,
+        scheduler.executeForEntity(destination.getLocationSource(player), () -> issuer.sendInfo(MVCorei18n.CHECK_LOCATION,
                 replace("{location}").with(destination.getLocation(player)
                         .map(locationManipulation::locationToString)
                         .map(Message::of)
-                        .getOrElse(() -> Message.of(MVCorei18n.GENERIC_NULL))));
+                        .getOrElse(() -> Message.of(MVCorei18n.GENERIC_NULL)))), null);
 
         // TODO: Show permission required for this particular destination
     }
@@ -69,8 +73,11 @@ class CheckCommand extends CoreCommand {
     @Service
     private final static class LegacyAlias extends CheckCommand implements LegacyAliasCommand {
         @Inject
-        LegacyAlias(@NotNull CorePermissionsChecker corePermissionsChecker, @NotNull LocationManipulation locationManipulation) {
-            super(corePermissionsChecker, locationManipulation);
+        LegacyAlias(
+                @NotNull CorePermissionsChecker corePermissionsChecker,
+                @NotNull LocationManipulation locationManipulation,
+                @NotNull CoreScheduler scheduler) {
+            super(corePermissionsChecker, locationManipulation, scheduler);
         }
 
         @Override

@@ -79,6 +79,21 @@ public abstract class DestinationInstance<I extends  DestinationInstance<I, T>, 
     public abstract @NotNull Option<Location> getLocation(@NotNull Entity teleportee);
 
     /**
+     * Gets the entity that {@link #getLocation(Entity)} reads its location from. On servers with regionised
+     * threading such as Folia, the location is worked out on the thread that owns this entity, so destinations that
+     * look at an entity other than the teleportee need to override this.
+     *
+     * @param teleportee The entity to teleport.
+     * @return The entity that the location is read from, which is the teleportee by default.
+     *
+     * @since 5.10
+     */
+    @ApiStatus.AvailableSince("5.10")
+    public @NotNull Entity getLocationSource(@NotNull Entity teleportee) {
+        return teleportee;
+    }
+
+    /**
      * Gets the velocity to apply to an entity after teleporting. It is recommended return a copy of the vector, as
      * the returned vector may be modified by other api's that calls this method.
      *
